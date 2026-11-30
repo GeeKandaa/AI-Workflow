@@ -61,17 +61,29 @@ const NEW_PLAN = /plan\.mjs["']?\s+new\s+([a-z0-9][a-z0-9-]{1,79})\b/;
  * Arguments for `claude` (the prompt is a positional argument, so no shell quoting is involved).
  * `extraTools` are added to the phase's allowlist, e.g. per-worktree read-only git rules.
  */
-export function claudeArgs(phaseKey, prompt, cfg = loadConfig(), extraTools = [], { resume = null } = {}) {
+export function claudeArgs(phaseKey, prompt, cfg = loadConfig(), extraTools = [], { resume = null, settingsFile = null } = {}) {
   const phase = cfg.phases[phaseKey];
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
   if (resume) args.push('--resume', resume);
   if (phase.permissionMode) args.push('--permission-mode', phase.permissionMode);
   if (cfg.model || phase.model) args.push('--model', phase.model || cfg.model);
   if (cfg.appendSystemPrompt) args.push('--append-system-prompt', cfg.appendSystemPrompt);
-  const tools = [...new Set([...(phase.allowedTools || []), ...extraTools])];
+  if (settingsFile) { args.push('--settings', settingsFile); return args; } // the allowlist is in the file
+  const tools = allowList(phaseKey, cfg, extraTools);
   if (tools.length) args.push('--allowedTools', ...tools); // variadic: must stay last
   return args;
 }
+
+const allowList = (phaseKey, cfg, extraTools) => [...new Set([...(cfg.phases[phaseKey].allowedTools || []), ...extraTools])];
+
+/**
+ * Windows refuses a command line over 32,767 characters (spawn ENAMETOOLONG), and every worktree adds dozens of
+ * read-only git rules. Past this length, the allowlist goes into a settings file (`--settings`) instead.
+ */
+export const MAX_COMMAND_LINE = 24000;
+/** Length of the command line Windows builds from these arguments (each quoted, inner quotes escaped). */
+export const commandLineLength = (command, args) =>
+  [command, ...args].reduce((n, a) => n + String(a).length + 3 + (String(a).match(/["\\]/g) || []).length, 0);
 
 function writeMeta(meta) {
   const d = runDir(meta.workspaceId, meta.id);
@@ -185,7 +197,7 @@ function launch(ws, { phase, plan, prompt, resume = null, parentRunId = null, ex
   const id = newRunId();
   const meta = { id, workspaceId: ws.id, plan, phase, prompt, status: 'running', startedAt: new Date().toISOString(),
     endedAt: null, exitCode: null, sessionId: resume, parentRunId, result: null, problems: [], denied: [],
-    permissionMode: cfg.phases[phase].permissionMode, allowedTools: [...new Set([...(cfg.phases[phase].allowedTools || []), ...extraTools])] };
+    permissionMode: cfg.phases[phase].permissionMode, allowedTools: allowList(phase, cfg, extraTools) };
   writeMeta(meta);
   const run = { meta, proc: null, listeners: new Set(), file: path.join(runDir(ws.id, id), 'events.jsonl') };
   fs.writeFileSync(run.file, '');
@@ -193,7 +205,12 @@ function launch(ws, { phase, plan, prompt, resume = null, parentRunId = null, ex
 
   // claudeCommand is "claude" or a list such as ["wsl", "claude"]: the first entry runs, the rest go before our args.
   const [command, ...prefix] = [].concat(cfg.claudeCommand);
-  const args = [...prefix, ...claudeArgs(phase, prompt, cfg, extraTools, { resume })];
+  let args = [...prefix, ...claudeArgs(phase, prompt, cfg, extraTools, { resume })];
+  if (commandLineLength(command, args) > MAX_COMMAND_LINE) {
+    const settingsFile = path.join(runDir(ws.id, id), 'settings.json');
+    fs.writeFileSync(settingsFile, JSON.stringify({ permissions: { allow: meta.allowedTools } }, null, 2) + '\n');
+    args = [...prefix, ...claudeArgs(phase, prompt, cfg, extraTools, { resume, settingsFile })];
+  }
   const cwd = canonicalDir(ws.path); // long form: Claude Code refuses edits through 8.3 short-name paths
   append(run, { type: 'ui', event: 'start', command, args, cwd, at: meta.startedAt });
   let proc;

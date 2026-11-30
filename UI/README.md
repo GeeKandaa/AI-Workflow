@@ -109,6 +109,10 @@ At the start of each run, the UI also allows read-only `git -C <worktree> status
 --show-current` for each of the workspace's worktrees. Rules only match a prefix, so `git status:*` wouldn't
 cover them.
 
+The allowlist normally goes on the command line (`--allowedTools`). Each worktree adds about 60 rules, and Windows
+refuses a command line over 32,767 characters (`spawn ENAMETOOLONG`). So when it would pass 24,000, the run writes
+the allowlist to `settings.json` in its run folder and passes `--settings <file>` instead.
+
 Every session also gets an appended system prompt (Settings → *Appended system prompt*). It tells the session that
 it's headless and to run one command at a time without chaining. Without it, a session that had one chained
 command refused tended to conclude it had no shell at all.

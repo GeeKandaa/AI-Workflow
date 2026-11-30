@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { renderMarkdown } from '../public/md.js';
 import * as C from '../lib/config.mjs';
 import { createServer } from '../server.mjs';
-import { claudeArgs, promptFor, deniedCommands } from '../lib/runs.mjs';
+import { claudeArgs, promptFor, deniedCommands, start, commandLineLength, MAX_COMMAND_LINE } from '../lib/runs.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG = process.env.PLAN_UI_PACKAGE || path.resolve(HERE, '..', '..', 'Deployment-Files');
@@ -52,6 +52,24 @@ test('phase prompts and claude arguments', () => {
   assert.ok(withWt.includes('Bash(git -C feature status:*)') && withWt.includes('PowerShell(git -C feature log:*)'));
   assert.ok(!withWt.some((a) => /git -C feature (commit|add|push)/.test(a)), 'only read-only git is allowed');
   assert.equal(args.indexOf('--allowedTools') > args.indexOf('-p'), true, 'variadic --allowedTools goes last');
+});
+
+test('a long allowlist goes into a settings file, not the command line', () => {
+  const ws = { id: 'longcmd', path: tmp };
+  const worktrees = Array.from({ length: 12 }, (_, i) => `worktree-${i}`);
+  const extraTools = C.worktreeGitRules(worktrees, path.join(tmp, 'a folder with a fairly long name'));
+  let seen;
+  const spawnImpl = (cmd, args) => { seen = args; throw new Error('stop here'); };
+  const meta = start(ws, { phase: 'new', description: 'Long rules', extraTools, spawnImpl });
+  assert.ok(commandLineLength('claude', seen) < MAX_COMMAND_LINE, 'the command line stays short');
+  assert.ok(!seen.includes('--allowedTools'));
+  const file = seen[seen.indexOf('--settings') + 1];
+  const allow = JSON.parse(fs.readFileSync(file, 'utf8')).permissions.allow;
+  assert.ok(allow.includes('Bash(git -C worktree-11 status:*)') && allow.includes('Bash(node .claude/workflow/plan.mjs:*)'));
+  assert.deepEqual(allow, meta.allowedTools);
+  // A short allowlist stays on the command line.
+  start(ws, { phase: 'new', description: 'Short rules', extraTools: [], spawnImpl });
+  assert.ok(seen.includes('--allowedTools') && !seen.includes('--settings'));
 });
 
 // --- end to end -----------------------------------------------------------------------------------------------------
